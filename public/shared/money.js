@@ -103,5 +103,62 @@
     return sign + String(v);
   }
 
-  return { parseMoney, formatMoney, formatSigned, formatShort, MAX };
+  /**
+   * Калькулятор: "1.5кк − 250к + 3 000", "(10к+5к)*2", "1кк/3". Знаки + − × ÷ * /, скобки, суффиксы к/кк/ккк.
+   * Пустая строка → null, ошибка → бросает Error. Результат может быть дробным (округляет вызывающий код).
+   */
+  function calcExpr(input) {
+    const s = String(input || '').toLowerCase().replace(/[\s\u00a0_'’`]/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/[−–—]/g, '-');
+    const tokens = [];
+    const re = /(\d[\d.,]*|[.,]\d+)([a-zа-яё]*)|([+\-*/()])/y;
+    let pos = 0;
+    while (pos < s.length) {
+      re.lastIndex = pos;
+      const m = re.exec(s);
+      if (!m) throw new Error('bad');
+      pos = re.lastIndex;
+      if (m[3]) { tokens.push(m[3]); continue; }
+      let num = m[1];
+      let mult = 1;
+      if (m[2]) {
+        const f = SUFFIXES.find(([r]) => r.test(m[2]));
+        if (!f) throw new Error('bad');
+        mult = f[1];
+      }
+      // "10.000" без суффикса читаем как 10 тысяч (как в parseMoney), иначе точка/запятая — дробная часть
+      num = !m[2] && /^\d{1,3}([.,]\d{3})+$/.test(num) ? num.replace(/[.,]/g, '') : num.replace(',', '.');
+      const v = Number(num);
+      if (!Number.isFinite(v)) throw new Error('bad');
+      tokens.push(v * mult);
+    }
+    if (!tokens.length) return null;
+    let i = 0;
+    const expr = () => {
+      let v = term();
+      while (tokens[i] === '+' || tokens[i] === '-') { const op = tokens[i++]; const r = term(); v = op === '+' ? v + r : v - r; }
+      return v;
+    };
+    const term = () => {
+      let v = factor();
+      while (tokens[i] === '*' || tokens[i] === '/') {
+        const op = tokens[i++]; const r = factor();
+        if (op === '/' && r === 0) throw new Error('div0');
+        v = op === '*' ? v * r : v / r;
+      }
+      return v;
+    };
+    const factor = () => {
+      const tk = tokens[i++];
+      if (tk === '-') return -factor();
+      if (tk === '+') return factor();
+      if (tk === '(') { const v = expr(); if (tokens[i++] !== ')') throw new Error('bad'); return v; }
+      if (typeof tk === 'number') return tk;
+      throw new Error('bad');
+    };
+    const v = expr();
+    if (i < tokens.length) throw new Error('bad');
+    return v;
+  }
+
+  return { parseMoney, formatMoney, formatSigned, formatShort, calcExpr, MAX };
 });

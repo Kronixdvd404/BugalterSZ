@@ -474,7 +474,7 @@ route('GET', '/api/auction/feed', async (ctx) => {
   const { db, config, query } = ctx;
   const region = regionParam(config, query.region);
   const after = Number(query.after) || 0;
-  const limit = intParam(query.limit, 40, 1, 100);
+  const limit = intParam(query.limit, 40, 1, 400);
   const catalog = await catalogOf(ctx);
   return json(await cached(`feed:${region}:${after}:${limit}`, 4000, () => getFeed(db, { region, after, limit, exclude: catalog.hidden })));
 });
@@ -482,7 +482,7 @@ route('GET', '/api/auction/feed', async (ctx) => {
 route('GET', '/api/auction/deals', async (ctx) => {
   const { db, config, query } = ctx;
   const region = regionParam(config, query.region);
-  const limit = intParam(query.limit, 6, 1, 12);
+  const limit = intParam(query.limit, 6, 1, 24);
   const catalog = await catalogOf(ctx);
   return json({ items: await cached(`deals:${region}:${limit}`, 15000, () => getDeals(db, { region, limit, exclude: catalog.hidden })) });
 });

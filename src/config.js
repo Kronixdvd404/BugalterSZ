@@ -40,7 +40,7 @@ export function getConfig(env) {
       // Сколько предметов обрабатывает один «тик». Лимит подзапросов Workers: 50 на бесплатном плане.
       batch: Math.max(2, Math.min(40, num(env.SCAN_BATCH, 10))),
       historyBudget: Math.max(1, Math.min(30, num(env.SCAN_HISTORY_BUDGET, 8))),
-      backfillMs: Math.max(0, num(env.FEED_BACKFILL_MIN, 10)) * 60000,
+      backfillMs: Math.max(0, num(env.FEED_BACKFILL_MIN, 15)) * 60000,
       dealMin: num(env.DEAL_MIN, 0.15),
       dealMinSamples: Math.max(2, num(env.DEAL_MIN_SAMPLES, 5)),
       dealMinSavings: Math.max(0, num(env.DEAL_MIN_SAVINGS, 1000)),

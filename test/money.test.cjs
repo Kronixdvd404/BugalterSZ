@@ -51,4 +51,14 @@ assert.strictEqual(formatShort(1500000), '1,5кк');
 assert.strictEqual(formatShort(25000), '25к');
 assert.strictEqual(formatShort(950), '950');
 
+const { calcExpr } = require('../public/shared/money.js');
+assert.strictEqual(calcExpr('1.5кк − 250к'), 1250000);
+assert.strictEqual(calcExpr('(10к+5к)×2'), 30000);
+assert.strictEqual(calcExpr('10.000+1'), 10001);
+assert.ok(Math.abs(calcExpr('10 000 / 3') - 3333.333) < 0.01);
+assert.strictEqual(calcExpr(''), null);
+assert.throws(() => calcExpr('5+'));
+assert.throws(() => calcExpr('1/0'));
+assert.throws(() => calcExpr('2х3'));
+
 console.log('money: все проверки пройдены');

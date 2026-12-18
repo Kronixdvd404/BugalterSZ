@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const { parseMoney, formatMoney, formatSigned, formatShort: formatShortRu } = window.Money;
+  const { parseMoney, formatMoney, formatSigned, formatShort: formatShortRu, calcExpr } = window.Money;
   const t = window.I18N.t;
   const formatShort = (n) => { const s = formatShortRu(n); return window.I18N.lang === 'en' ? s.replace(/ккк/, 'B').replace(/кк/, 'M').replace(/к/, 'K').replace(',', '.') : s; };
   const $app = document.getElementById('app');
@@ -48,6 +48,7 @@
     eye: '<path d="M2.5 12C3.5 10.2 7 6 12 6s8.5 4.2 9.5 6c-1 1.8-4.5 6-9.5 6s-8.5-4.2-9.5-6z"/><circle cx="12" cy="12" r="3"/>',
     eyeoff: '<path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 8.5 4.2 9.5 6-.4.7-1.2 1.8-2.4 2.9M6.6 7.7C4.7 9.100 3.300 10.900 2.500 12c1 1.800 4.500 6 9.500 6 1.400 0 2.700-.3 3.800-.9M9.900 10a3 3 0 0 0 4.100 4.100"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    calc: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M8.5 7.5h7M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16h.01M12 16h.01M15.5 16h.01"/>',
     lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'
   };
   function icon(name, cls) {
@@ -187,7 +188,7 @@
 
   /* ===================== состояние и роутинг ===================== */
 
-  const state = { user: null, regions: ['ru', 'eu'], demo: false, region: 'all', hidden: new Set() };
+  const state = { user: null, regions: ['ru', 'eu'], demo: false, region: 'all', hidden: new Set(), feedTypes: new Set() };
 
   /** Личный чёрный список: предметы, скрытые из ленты и выгодных лотов (поиск их по-прежнему находит). */
   async function loadHidden() {
@@ -732,6 +733,22 @@
     return box;
   }
 
+  // Типы для фильтра ленты: по первой части категории каталога (armor/…, artefact/…).
+  const FEED_TYPES = [
+    ['armor', 'Броня', ['armor']],
+    ['artefact', 'Артефакты', ['artefact']],
+    ['weapon', 'Оружие', ['weapon']],
+    ['mods', 'Модули и обвесы', ['attachment', 'weapon_modules']],
+    ['bags', 'Рюкзаки', ['backpacks', 'backpack', 'containers']],
+    ['other', 'Прочее', []]
+  ];
+  const FEED_MAX_AGE = 15 * 60 * 1000;
+  function typeOf(cat) {
+    const top = String(cat || '').split('/')[0];
+    const f = FEED_TYPES.find((x) => x[2].includes(top));
+    return f ? f[0] : 'other';
+  }
+
   function viewAuction(root) {
     const view = { region: state.region, lastSeq: 0, open: null };
     const top = h('div', { class: 'page-head' }, h('h1', { class: 'page-title' }, t('Аукцион')), h('div', { id: 'status' }));
@@ -841,9 +858,11 @@
     /* --- главная: лента + выгодные лоты --- */
     let feedTimer = null;
     let dealsTimer = null;
+    let ageTimer = null;
     function stopPolling() {
       clearInterval(feedTimer);
       clearInterval(dealsTimer);
+      clearInterval(ageTimer);
     }
     onLeave(() => {
       stopPolling();
@@ -856,18 +875,54 @@
       view.lastSeq = 0;
       body.replaceChildren();
 
+      const feedMap = new Map(); // key -> лот; список строится заново и сортируется по времени выставления
+      let dealsRaw = [];
+      const lotTs = (l) => l.startTime || l.seenAt || 0;
+      const typeOk = (l) => !state.feedTypes.size || state.feedTypes.has(typeOf(l.cat));
+      const open = (l) => () => openItem(l.itemId, l.region);
+
       const feedList = h('div', { class: 'card lots feed', 'aria-live': 'polite' });
       const dealsBox = h('div', { class: 'deals' });
+      const hint = h('p', { class: 'sub' });
+      const typeBar = h('div', { class: 'filters', role: 'group', 'aria-label': t('Тип предметов') });
+
       const feedEmpty = () =>
-        h(
-          'div',
-          { class: 'empty' },
-          h('strong', {}, t('Лента пока пуста')),
-          view.status && view.status.mode === 'live' ? t('Сканер просматривает аукцион (') + Math.round((view.status.progress || 0) * 100) + t('% круга). Он работает, пока эта страница открыта; новые лоты появятся здесь по мере обнаружения.') : t('Сканер запускается, подождите несколько секунд.')
-        );
-      feedList.append(feedEmpty());
+        state.feedTypes.size && feedMap.size
+          ? h('div', { class: 'empty' }, h('strong', {}, t('Нет лотов выбранных типов')), t('За последние 15 минут таких лотов не нашлось. Попробуйте другой тип или «Все».'))
+          : h('div', { class: 'empty' }, h('strong', {}, t('Лента пока пуста')),
+              view.status && view.status.mode === 'live' ? t('Сканер просматривает аукцион (') + Math.round((view.status.progress || 0) * 100) + t('% круга). Он работает, пока эта страница открыта; новые лоты появятся здесь по мере обнаружения.') : t('Сканер запускается, подождите несколько секунд.'));
       const dealsEmpty = h('div', { class: 'card empty', style: { gridColumn: '1 / -1' } }, h('strong', {}, t('Подходящих лотов пока нет')), t('Для сравнения нужна история продаж того же качества и заточки. Лоты появятся по мере сканирования, пока страница открыта.'));
-      dealsBox.append(dealsEmpty);
+
+      function renderFeed(fresh = new Set()) {
+        const cutoff = Date.now() - FEED_MAX_AGE;
+        for (const [k, l] of feedMap) if (lotTs(l) < cutoff) feedMap.delete(k);
+        const list = [...feedMap.values()].filter((l) => !state.hidden.has(l.itemId) && typeOk(l)).sort((a, b) => lotTs(b) - lotTs(a)).slice(0, 80);
+        const top = feedList.scrollTop;
+        if (!list.length) feedList.replaceChildren(feedEmpty());
+        else feedList.replaceChildren(...list.map((l) => lotRow(l, { onOpen: open(l), fresh: fresh.has(l.key) })));
+        feedList.scrollTop = top;
+        const cyc = view.status && view.status.lastCycleSec ? Math.round(view.status.lastCycleSec / 60) : 0;
+        hint.textContent = t('Лоты не старше 15 минут, свежие сверху') + (cyc ? t('. Полный обход каталога: ≈ ') + cyc + t(' мин') : '');
+      }
+      function drawDeals() {
+        const items = dealsRaw.filter((l) => !state.hidden.has(l.itemId) && typeOk(l)).slice(0, 6);
+        dealsBox.replaceChildren(...(items.length ? items.map((l) => dealCard(l, open(l))) : [dealsEmpty]));
+      }
+      function drawTypeBar() {
+        const chip = (id, label, on) =>
+          h('button', {
+            class: 'chip', type: 'button', 'aria-pressed': String(on),
+            onclick: () => {
+              if (id === 'all') state.feedTypes.clear();
+              else if (state.feedTypes.has(id)) state.feedTypes.delete(id);
+              else state.feedTypes.add(id);
+              drawTypeBar();
+              renderFeed();
+              drawDeals();
+            }
+          }, label);
+        typeBar.replaceChildren(h('span', { class: 'filter-label' }, t('Тип')), chip('all', t('Все'), !state.feedTypes.size), ...FEED_TYPES.map(([id, label]) => chip(id, t(label), state.feedTypes.has(id))));
+      }
 
       const regionBar = regionSeg(view.region, (v) => {
         view.region = state.region = v;
@@ -875,58 +930,46 @@
       });
 
       body.append(
-        h(
-          'section',
-          { class: 'section' },
+        h('section', { class: 'section' },
           h('div', { class: 'section-head' }, h('h2', { class: 'section-title' }, h('span', { class: 'live-dot' }), t('Новые лоты')), regionBar),
-          feedList
-        ),
-        h(
-          'section',
-          { class: 'section' },
+          typeBar, hint, feedList),
+        h('section', { class: 'section' },
           h('div', { class: 'section-head' }, h('h2', { class: 'section-title' }, t('Выгодные лоты')), h('span', { class: 'sub' }, t('Ниже медианы продаж того же качества и той же заточки'))),
-          dealsBox
-        )
+          dealsBox)
       );
-
-      const open = (l) => () => {
-        openItem(l.itemId, l.region);
-      };
+      drawTypeBar();
+      renderFeed();
+      drawDeals();
 
       async function loadFeed(first) {
         if (document.hidden) return;
         try {
-          const r = await api('/auction/feed?region=' + view.region + '&after=' + view.lastSeq + '&limit=' + (first ? 40 : 60));
+          const r = await api('/auction/feed?region=' + view.region + '&after=' + view.lastSeq + '&limit=' + (first ? 300 : 100));
           view.lastSeq = Math.max(view.lastSeq, r.seq);
-          const items = r.items.filter((l) => !state.hidden.has(l.itemId));
-          if (!items.length) {
-            if (first && !feedList.querySelector('.lot')) feedList.replaceChildren(feedEmpty());
-            return;
+          const fresh = new Set();
+          for (const l of r.items) {
+            if (feedMap.has(l.key)) continue;
+            feedMap.set(l.key, l);
+            if (!first) fresh.add(l.key);
           }
-          if (!feedList.querySelector('.lot')) feedList.replaceChildren();
-          const frag = document.createDocumentFragment();
-          for (const l of items) frag.append(lotRow(l, { onOpen: open(l), fresh: !first }));
-          feedList.prepend(frag);
-          if (feedList.scrollTop < 40) feedList.scrollTop = 0;
-          while (feedList.children.length > 60) feedList.lastChild.remove();
+          renderFeed(fresh);
         } catch (_) {}
       }
       async function loadDeals() {
         if (document.hidden) return;
         try {
-          const r = await api('/auction/deals?region=' + view.region + '&limit=12');
-          const items = r.items.filter((l) => !state.hidden.has(l.itemId)).slice(0, 6);
-          if (!items.length) return dealsBox.replaceChildren(dealsEmpty);
-          dealsBox.replaceChildren(...items.map((l) => dealCard(l, open(l))));
+          dealsRaw = (await api('/auction/deals?region=' + view.region + '&limit=24')).items;
+          drawDeals();
         } catch (_) {}
       }
       loadFeed(true);
       loadDeals();
       feedTimer = setInterval(() => loadFeed(false), 10000);
       dealsTimer = setInterval(loadDeals, 20000);
+      ageTimer = setInterval(() => renderFeed(), 30000); // убираем лоты старше 15 минут и обновляем «N мин назад»
       // Пока лента пустая — чаще проверяем, чтобы подхватить первые лоты.
       const warm = setInterval(() => {
-        if (feedList.querySelector('.lot')) clearInterval(warm);
+        if (feedMap.size) clearInterval(warm);
         else {
           loadFeed(true);
           loadDeals();
@@ -1188,6 +1231,65 @@
 
   /* ===================== вкладка 2: бухгалтер ===================== */
 
+  /** Калькулятор для «Бухгалтера»: выражение, клавиатура, деление поровну на N человек. onUse(число) подставляет сумму в форму. */
+  function buildCalculator(onUse) {
+    const expr = h('input', { class: 'input num', id: 'calc-expr', inputmode: 'text', autocomplete: 'off', placeholder: '1.5кк − 250к + 3 000', 'aria-label': t('Выражение') });
+    const people = h('input', { class: 'input num', id: 'calc-people', type: 'number', inputmode: 'numeric', min: '1', max: '1000', value: '2' });
+    const total = h('div', { class: 'calc-total num', 'aria-live': 'polite' }, '—');
+    const split = h('div', { class: 'calc-split hidden' });
+    let result = null;
+
+    function drawSplit() {
+      split.replaceChildren();
+      if (result === null) return split.classList.add('hidden');
+      split.classList.remove('hidden');
+      const n = Math.floor(Number(people.value));
+      if (!(n >= 1 && n <= 1000)) return split.append(h('div', { class: 'hint err' }, t('Количество человек: от 1 до 1000')));
+      const sign = result < 0 ? -1 : 1;
+      const each = Math.floor(Math.abs(result) / n);
+      const rest = Math.abs(result) - each * n;
+      split.append(
+        h('div', { class: 'sub' }, t('Поровну, человек: ') + n),
+        h('div', { class: 'calc-each num' }, rub(sign * each), ' ', h('small', { class: 'sub' }, t('каждому'))),
+        rest ? h('div', { class: 'sub num' }, t('Остаток: ') + rub(rest) + t(' (не делится нацело)')) : null,
+        h('div', { class: 'calc-actions' },
+          Math.abs(result) > 0 ? h('button', { class: 'btn ghost small', type: 'button', onclick: () => onUse(Math.abs(result)) }, t('Общую сумму в поле')) : null,
+          each > 0 && n > 1 ? h('button', { class: 'btn ghost small', type: 'button', onclick: () => onUse(each) }, t('Долю в поле')) : null)
+      );
+    }
+    function update() {
+      let v = null;
+      let bad = false;
+      try { v = calcExpr(expr.value); } catch (_) { bad = true; }
+      if (!bad && v !== null && (!Number.isFinite(v) || Math.abs(v) > 1e15)) bad = true;
+      result = bad || v === null ? null : Math.round(v);
+      total.classList.toggle('err', bad);
+      total.textContent = bad ? t('Не понял выражение') : result === null ? '—' : rub(result);
+      drawSplit();
+    }
+    function press(k) {
+      if (k === 'C') expr.value = '';
+      else if (k === '⌫') expr.value = expr.value.slice(0, -1);
+      else if (k === '=') { if (result !== null) expr.value = String(result); }
+      else expr.value += k;
+      update();
+      expr.focus();
+    }
+    const KEYS = [['C', 'op'], ['(', 'op'], [')', 'op'], ['⌫', 'op'], ['7'], ['8'], ['9'], ['÷', 'op'], ['4'], ['5'], ['6'], ['×', 'op'], ['1'], ['2'], ['3'], ['−', 'op'], ['0'], ['к'], ['кк'], ['+', 'op'], ['.'], ['000'], ['=', 'eq']];
+    const keys = h('div', { class: 'calc-keys' }, KEYS.map(([k, cls]) => h('button', { class: 'calc-key' + (cls ? ' ' + cls : ''), type: 'button', onclick: () => press(k) }, k)));
+
+    expr.addEventListener('input', update);
+    people.addEventListener('input', drawSplit);
+    expr.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); press('='); } });
+
+    return h('section', { class: 'card calc hidden', 'aria-label': t('Калькулятор') },
+      h('div', { class: 'calc-top' },
+        h('div', { class: 'field' }, h('label', { for: 'calc-expr' }, t('Выражение')), expr),
+        h('div', { class: 'field' }, h('label', { for: 'calc-people' }, t('Человек')), people)),
+      h('div', { class: 'calc-body' }, keys, h('div', { style: { display: 'grid', gap: '12px', alignContent: 'start' } }, h('div', {}, h('div', { class: 'sub' }, t('Результат')), total), split)),
+      h('div', { class: 'hint' }, t('Поддерживаются + − × ÷, скобки и суффиксы к, кк, ккк')));
+  }
+
   function viewLedger(root) {
     let data = null;
     let type = 'income';
@@ -1276,17 +1378,29 @@
     const summaryBox = h('div');
     const historyBox = h('div', { class: 'section' });
     const archiveBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => openArchive() }, icon('clock'), t('Архив'));
-    page.append(h('div', { class: 'page-head' }, h('h1', { class: 'page-title' }, t('Бухгалтер')), archiveBtn), balanceBox, form, summaryBox, historyBox);
+    const calcBox = buildCalculator((v) => {
+      amount.value = String(v);
+      amount.dispatchEvent(new Event('input'));
+      amount.focus();
+    });
+    const calcBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => {
+      calcBox.classList.toggle('hidden');
+      if (!calcBox.classList.contains('hidden')) calcBox.querySelector('#calc-expr').focus();
+    } }, icon('calc'), t('Калькулятор'));
+    const chartBox = h('section', { class: 'section' });
+    page.append(h('div', { class: 'page-head' }, h('h1', { class: 'page-title' }, t('Бухгалтер')), h('div', { style: { display: 'flex', gap: '8px' } }, calcBtn, archiveBtn)), balanceBox, form, calcBox, chartBox, summaryBox, historyBox);
 
     async function load() {
       try {
         data = await api('/ledger?limit=500');
         draw();
+        drawChart();
         // В 00:00 по UTC+3 день закрывается: список очищается, операции уходят в архив.
         clearTimeout(dayTimer);
         dayTimer = setTimeout(() => {
           summary = null;
           load();
+          loadChart();
           if (drawer) showDays();
         }, Math.max(1000, data.day.to - Date.now() + 1500));
       } catch (ex) {
@@ -1428,6 +1542,79 @@
       }
     }
 
+    /* --- график баланса по архиву --- */
+    let archiveDays = null; // от старых к новым
+    let chartRange = 30;
+    const DAY = 86400000;
+
+    async function loadChart() {
+      try {
+        archiveDays = (await api('/ledger/archive')).days.slice().reverse(); // сервер отдаёт новые сверху
+      } catch (_) {
+        archiveDays = [];
+      }
+      drawChart();
+    }
+
+    function drawChart() {
+      if (!data || archiveDays === null) return;
+      chartBox.replaceChildren(
+        h('div', { class: 'section-head' },
+          h('h2', { class: 'section-title' }, t('История баланса')),
+          h('div', { class: 'seg', role: 'group', 'aria-label': t('Период') },
+            [[7, t('7 дн.')], [30, t('30 дн.')], [90, t('90 дн.')], [0, t('Всё')]].map(([d, label]) =>
+              h('button', { type: 'button', 'aria-pressed': String(chartRange === d), onclick: () => { chartRange = d; drawChart(); } }, label))))
+      );
+      if (!archiveDays.length) {
+        chartBox.append(h('div', { class: 'card empty' }, h('strong', {}, t('Графика пока нет')), t('Он построится по архиву после первого закрытого дня (00:00 по UTC+3).')));
+        return;
+      }
+      const all = [[archiveDays[0].day, data.start]];
+      for (const d of archiveDays) all.push([d.day + DAY, d.balanceEnd]);
+      all.push([Date.now(), data.balance]);
+
+      const from = chartRange ? Date.now() - chartRange * DAY : 0;
+      let pts = all.filter((p) => p[0] >= from);
+      const prev = all.filter((p) => p[0] < from).pop();
+      if (chartRange && prev) pts.unshift([from, prev[1]]);
+      if (pts.length < 2) pts = all;
+
+      const W = 640, H = 200, PL = 10, PR = 10, PT = 14, PB = 14;
+      const vals = pts.map((p) => p[1]);
+      let min = Math.min(...vals);
+      let max = Math.max(...vals);
+      const lo = min, hi = max;
+      if (min === max) { min -= 1; max += 1; }
+      const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+      const x = (ts) => PL + ((ts - t0) / (t1 - t0 || 1)) * (W - PL - PR);
+      const y = (v) => PT + (1 - (v - min) / (max - min)) * (H - PT - PB);
+      const line = pts.map((p, i) => (i ? 'L' : 'M') + x(p[0]).toFixed(1) + ' ' + y(p[1]).toFixed(1)).join(' ');
+      const zero = min < 0 && max > 0 ? `<line x1="${PL}" x2="${W - PR}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" style="stroke:var(--line-strong)" stroke-dasharray="4 4"/>` : '';
+      const dots = pts.length <= 45 ? pts.map((p) => `<circle cx="${x(p[0]).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="3.5" style="fill:var(--acid-1)"><title>${fmtDay(p[0])}: ${rub(p[1])}</title></circle>`).join('') : '';
+
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', t('График баланса'));
+      svg.innerHTML =
+        '<defs><linearGradient id="bl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--acid-1)"/><stop offset="1" style="stop-color:var(--acid-2)"/></linearGradient>' +
+        '<linearGradient id="bf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--acid-1)" stop-opacity=".2"/><stop offset="1" style="stop-color:var(--acid-1)" stop-opacity="0"/></linearGradient></defs>' +
+        zero +
+        `<path d="${line} L${x(t1).toFixed(1)} ${H} L${x(t0).toFixed(1)} ${H} Z" fill="url(#bf)"/>` +
+        `<path d="${line}" fill="none" stroke="url(#bl)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>` +
+        dots;
+
+      const delta = vals[vals.length - 1] - vals[0];
+      const mini = (k, v, cls) => h('div', { class: 'mini' }, h('span', { class: 'k' }, k), h('span', { class: 'v num ' + (cls || '') }, v));
+      chartBox.append(
+        h('div', { class: 'card bal-chart' },
+          h('div', { class: 'bal-stats' }, mini(t('За период'), formatSigned(delta) + ' ₽', delta > 0 ? 'pos' : delta < 0 ? 'neg' : ''), mini(t('Минимум'), rub(lo)), mini(t('Максимум'), rub(hi))),
+          svg,
+          h('div', { class: 'chart-foot' }, h('span', {}, fmtDay(t0)), h('span', {}, fmtDay(t1))))
+      );
+    }
+
+
     function draw() {
       drawBalance();
       drawHistory();
@@ -1540,6 +1727,7 @@
 
     balanceBox.append(h('div', { class: 'sub' }, t('Загружаю…')));
     load();
+    loadChart();
   }
 
   /* ===================== аккаунт ===================== */

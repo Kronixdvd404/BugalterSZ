@@ -87,6 +87,7 @@ function entryOf(catalog, region, id, l, key, deal, now) {
     qlt: l.qlt,
     ptn: l.ptn,
     mod: l.mod || null,
+    cat: it ? it.category : '', // тип предмета (armor/…, artefact/…): по нему фильтруется лента
     seenAt: now,
     deal: deal ? { median: Math.round(deal.median), discount: deal.discount, savings: Math.round(deal.savings), samples: deal.samples, basis: deal.basis } : null
   };
@@ -256,7 +257,7 @@ export async function tick({ db, api, config, catalog }) {
     stats.deals += dealEntries.length;
 
     // Новые лоты — в ленту (самые свежие последними, чтобы получили больший номер).
-    const maxAge = prev ? 3 * 3600 * 1000 : sc.backfillMs;
+    const maxAge = sc.backfillMs; // в ленту попадают только лоты не старше окна (по умолчанию 15 минут)
     const fresh = keyed.filter(({ lk }) => !(prev && prev.seen.has(lk))).sort((a, b) => a.l.startTime - b.l.startTime);
     for (const { l, lk } of fresh) {
       if (l.startTime && now - l.startTime > maxAge) continue;
